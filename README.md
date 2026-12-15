@@ -75,8 +75,9 @@ DRY_RUN=1 scripts/obs-package-update.sh
 ```
 
 Setup: a `src.opensuse.org` environment in the GitHub repository settings,
-limited to `main`, holding the `OBS_BOT_TOKEN` secret (a kudos-bot token with
-only repository: Read and Write).
+limited to `main`, holding two kudos-bot secrets: `OBS_BOT_TOKEN` (a token with
+only repository: Read and Write, for forks and pull requests) and
+`OBS_BOT_SSH_KEY` (the private half of an SSH key on the account, for pushes).
 
 ---
 

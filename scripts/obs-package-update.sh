@@ -20,6 +20,9 @@
 #   OBS_PACKAGES   which packages (default: "kudos-node-modules kudos")
 #   OBS_BOT_USER   account that forks and proposes (not needed with DRY_RUN)
 #   OBS_BOT_TOKEN  its src.opensuse.org token, repository: Read and Write
+#                  (forks and pull requests)
+#   OBS_BOT_SSH_KEY  private key of an SSH key on that account (pushes: LFS
+#                  uploads over HTTPS with a token got HTTP 502 every time)
 #   DRY_RUN=1      prepare the commits and show them; no push, no pull request
 set -euo pipefail
 
@@ -29,9 +32,20 @@ UPSTREAM=https://github.com/openSUSE/kudos
 PACKAGES="${OBS_PACKAGES:-kudos-node-modules kudos}"
 if [ -z "${DRY_RUN:-}" ]; then
     : "${OBS_BOT_USER:?set OBS_BOT_USER}" "${OBS_BOT_TOKEN:?set OBS_BOT_TOKEN (or DRY_RUN=1)}"
+    : "${OBS_BOT_SSH_KEY:?set OBS_BOT_SSH_KEY (or DRY_RUN=1)}"
 fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+
+# Pushes go over SSH as the bot, with only its key and src.opensuse.org's
+# pinned host key (as `ssh-keyscan -t ed25519 src.opensuse.org` shows it).
+if [ -z "${DRY_RUN:-}" ]; then
+    mkdir -m 700 "$WORK/.ssh"
+    (umask 077 && printf '%s\n' "$OBS_BOT_SSH_KEY" >"$WORK/.ssh/key")
+    echo "src.opensuse.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFKNThLRPznU5Io1KrAYHmYpaoLQEMGM9nwpKyYQCkPx" \
+        >"$WORK/.ssh/known_hosts"
+    export GIT_SSH_COMMAND="ssh -i $WORK/.ssh/key -o IdentitiesOnly=yes -o IdentityAgent=none -o UserKnownHostsFile=$WORK/.ssh/known_hosts -o StrictHostKeyChecking=yes"
+fi
 
 LATEST=$(git ls-remote "$UPSTREAM.git" refs/heads/main | cut -f1)
 curl -fsSL "https://raw.githubusercontent.com/openSUSE/kudos/$LATEST/package-lock.json" >"$WORK/package-lock.json"
@@ -148,17 +162,10 @@ propose() {
         api -X POST -d '{}' "$GITEA/api/v1/repos/$ORG/$pkg/forks" >/dev/null
         echo "Forked $ORG/$pkg to $OBS_BOT_USER"
     fi
-    local auth
-    auth=$(printf '%s:%s' "$OBS_BOT_USER" "$OBS_BOT_TOKEN" | base64 -w0)
-    [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$auth"
-    # The token goes in a header for this one push (git-lfs uses it too),
-    # never into a remote URL or .git/config.
-    # The LFS upload of a snapshot sometimes gets a 502 from the server; a
-    # retry a little later goes through.
+    # A fresh fork may not accept pushes for a moment; retry a little later.
     local try
     for try in 1 2 3; do
-        git -c http.extraHeader="Authorization: Basic $auth" \
-            push -q --force "$GITEA/$OBS_BOT_USER/$pkg.git" "HEAD:$branch" && break
+        git push -q --force "gitea@src.opensuse.org:$OBS_BOT_USER/$pkg.git" "HEAD:$branch" && break
         [ "$try" = 3 ] && return 1
         echo "Push failed, retrying in $((try * 30))s"
         sleep $((try * 30))
